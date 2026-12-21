@@ -1,0 +1,61 @@
+services:
+  - type: web
+    name: bridgetalk-api
+    runtime: python
+    rootDir: backend
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips '*'
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: APP_NAME
+        value: BridgeTalk AI API
+      - key: APP_VERSION
+        value: 0.1.0
+      - key: ENVIRONMENT
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "60"
+      - key: REFRESH_TOKEN_EXPIRE_DAYS
+        value: "7"
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_AUTH_PER_MINUTE
+        value: "20"
+      - key: RATE_LIMIT_API_PER_MINUTE
+        value: "120"
+      - key: CORS_ORIGINS
+        value: '["http://localhost:8081","http://localhost:19006"]'
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: LIVEKIT_TOKEN_TTL_SECONDS
+        value: "900"
+      - key: CALL_RING_TIMEOUT_SECONDS
+        value: "45"
+      - key: ASR_PROVIDER
+        value: sarvam
+      - key: TRANSLATION_PROVIDER
+        value: sarvam
+      - key: TTS_PROVIDER
+        value: sarvam
+      - key: PROVIDER_TIMEOUT_SECONDS
+        value: "8.0"
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: EXPO_PUSH_ACCESS_TOKEN
+        sync: false
