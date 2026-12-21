@@ -21,6 +21,7 @@ import {
 } from '../types/domain';
 
 const DEFAULT_LOCAL_PORT = 8000;
+const PRODUCTION_API_BASE_URL = 'https://bridgetalk-ai.onrender.com/api/v1';
 
 function extractDevHost(): string | null {
   const rawHostUri =
@@ -43,6 +44,11 @@ export function resolveApiBaseUrl(): string {
 
   if (!isLocalhostUrl && configured) {
     return configured.replace(/\/$/, '');
+  }
+
+  // Non-dev (preview/production) builds never depend on localhost, 10.0.2.2, or LAN hosts
+  if (!__DEV__) {
+    return PRODUCTION_API_BASE_URL;
   }
 
   if (Platform.OS !== 'web') {
