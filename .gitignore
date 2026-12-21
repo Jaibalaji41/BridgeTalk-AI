@@ -1,0 +1,60 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+*.db
+*.sqlite
+*.sqlite3
+
+# Environment Files (never commit real secrets; keep *.env.example templates)
+.env
+.env.*
+!.env.example
+
+# Keys, Certificates, Keystores & Signing Credentials
+*.jks
+*.keystore
+*.p12
+*.p8
+*.pem
+*.key
+*.crt
+*.cer
+*.mobileprovision
+google-services.json
+GoogleService-Info.plist
+credentials.json
+
+# Node, Expo & Mobile Build Outputs
+node_modules/
+.expo/
+mobile/.expo/
+dist/
+mobile/dist/
+web-build/
+mobile/web-build/
+mobile/android/
+mobile/ios/
+mobile/expo-env.d.ts
+*.apk
+*.aab
+*.ipa
+*.tsbuildinfo
+*.log
+npm-debug.log*
+yarn-error.log*
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
