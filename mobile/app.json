@@ -1,0 +1,76 @@
+{
+  "expo": {
+    "name": "BridgeTalk AI",
+    "slug": "bridgetalk-ai",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "bridgetalk",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": false,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "ai.bridgetalk.mobile",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "BridgeTalk AI needs microphone access for real-time voice and video calls.",
+        "NSCameraUsageDescription": "BridgeTalk AI needs camera access for real-time video calls."
+      },
+      "bitcode": false
+    },
+    "android": {
+      "package": "ai.bridgetalk.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#090E1A"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.INTERNET",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.WAKE_LOCK",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "static"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "incoming-calls"
+        }
+      ],
+      [
+        "@livekit/react-native-expo-plugin",
+        {
+          "android": {
+            "audioType": "communication"
+          }
+        }
+      ],
+      "@config-plugins/react-native-webrtc",
+      "./plugins/withCleartextTraffic",
+      "expo-asset",
+      "expo-font"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "extra": {
+      "router": {
+        "origin": false
+      },
+      "eas": {
+        "projectId": "05526838-ef1d-4984-9946-df3f7eb5f911"
+      }
+    },
+    "owner": "jai41"
+  }
+}
