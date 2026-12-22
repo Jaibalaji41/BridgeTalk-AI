@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
@@ -14,16 +14,30 @@ import { ensureLiveKitGlobalsRegistered } from '../src/services/livekitInit';
 SplashScreen.preventAutoHideAsync().catch(() => {});
 ensureLiveKitGlobalsRegistered();
 
-function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
+const SPLASH_FALLBACK_TIMEOUT_MS = 3000;
+
+function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   const { user, isHydrating, hasSeenOnboarding } = useAuth();
   const segments = useSegments();
   const router = useRouter();
+  const hasHiddenSplashRef = useRef(false);
+  const [splashFallbackReady, setSplashFallbackReady] = useState(false);
 
   useEffect(() => {
-    if (!isHydrating && fontsLoaded) {
+    const timer = setTimeout(() => {
+      setSplashFallbackReady(true);
+    }, SPLASH_FALLBACK_TIMEOUT_MS);
+
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (hasHiddenSplashRef.current) return;
+    if ((!isHydrating && fontsReady) || splashFallbackReady) {
+      hasHiddenSplashRef.current = true;
       SplashScreen.hideAsync().catch(() => {});
     }
-  }, [fontsLoaded, isHydrating]);
+  }, [fontsReady, isHydrating, splashFallbackReady]);
 
   useEffect(() => {
     if (isHydrating) return;
@@ -80,14 +94,15 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
 }
 
 export default function RootLayout() {
-  const [fontsLoaded] = useFonts(Ionicons.font);
+  const [fontsLoaded, fontError] = useFonts(Ionicons.font);
+  const fontsReady = fontsLoaded || Boolean(fontError);
 
   return (
     <SafeAreaProvider>
       <AuthProvider>
         <CallProvider>
           <StatusBar style="light" />
-          <RootNavigator fontsLoaded={fontsLoaded} />
+          <RootNavigator fontsReady={fontsReady} />
         </CallProvider>
       </AuthProvider>
     </SafeAreaProvider>
