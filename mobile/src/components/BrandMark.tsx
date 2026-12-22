@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import Svg, { Line, Rect } from 'react-native-svg';
 
 import { Colors, Radii, Spacing, Typography } from '../constants/tokens';
 
@@ -12,7 +12,7 @@ interface BrandMarkProps {
 
 export function BrandMark({ size = 'md', showTagline = false }: BrandMarkProps) {
   const iconBoxSize = size === 'lg' ? 76 : size === 'sm' ? 38 : 52;
-  const iconSize = size === 'lg' ? 36 : size === 'sm' ? 20 : 26;
+  const svgSize = size === 'lg' ? 40 : size === 'sm' ? 22 : 28;
 
   return (
     <View style={styles.wrapper}>
@@ -29,7 +29,22 @@ export function BrandMark({ size = 'md', showTagline = false }: BrandMarkProps) 
           },
         ]}
       >
-        <Ionicons name="globe-outline" size={iconSize} color={Colors.textOnBrand} />
+        <Svg width={svgSize} height={svgSize} viewBox="0 0 32 32">
+          <Rect x="4" y="12" width="3" height="8" rx="1.5" fill={Colors.textOnBrand} />
+          <Rect x="9.5" y="7" width="3" height="18" rx="1.5" fill={Colors.textOnBrand} />
+          <Rect x="14.5" y="4" width="3" height="24" rx="1.5" fill={Colors.textOnBrand} />
+          <Rect x="19.5" y="7" width="3" height="18" rx="1.5" fill={Colors.textOnBrand} />
+          <Rect x="25" y="12" width="3" height="8" rx="1.5" fill={Colors.textOnBrand} />
+          <Line
+            x1="5"
+            y1="28.5"
+            x2="27"
+            y2="28.5"
+            stroke="#E0F2FE"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+        </Svg>
         <View style={styles.pulseDot} />
       </LinearGradient>
       <View style={styles.textBlock}>

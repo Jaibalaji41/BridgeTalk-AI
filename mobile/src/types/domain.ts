@@ -134,6 +134,7 @@ export type SignalingEvent =
   | { event: 'caption.translating'; timestamp?: string; data: LiveCaptionPayload }
   | { event: 'caption.final'; timestamp?: string; data: LiveCaptionPayload }
   | { event: 'caption.error'; timestamp?: string; data: { call_id: string; utterance_id?: string; message: string } }
+  | { event: 'caption.debug'; timestamp?: string; data: { call_id: string; stage: string; detail: string; speaker_id?: string | null } }
   | { event: 'caption.settings_updated'; timestamp?: string; data: { call_id: string; updated_by: string; state: CallParticipantState } }
   | { event: 'tts.synthesizing'; timestamp?: string; data: TTSSegmentEvent }
   | { event: 'tts.playing'; timestamp?: string; data: TTSSegmentEvent }
@@ -224,6 +225,22 @@ export interface TTSSegmentEvent {
   total_duration_ms?: number;
   reason?: string;
   message?: string;
+}
+
+export interface PipelineDebugState {
+  micCaptured: boolean;
+  livekitAudioReceived: boolean;
+  workerConnected: boolean;
+  asrConnected: boolean;
+  transcriptReceived: boolean;
+  translationCompleted: boolean;
+  ttsGenerated: boolean;
+  translatedAudioPublished: boolean;
+  translatedAudioSubscribed: boolean;
+  translatedAudioReceived: boolean;
+  lastStageDetail: string | null;
+  lastErrorStage: string | null;
+  asrStatusLabel: string;
 }
 
 export interface IntegrationSubsystem {

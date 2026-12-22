@@ -11,8 +11,11 @@ import base64
 from dataclasses import dataclass
 import json
 import logging
+import socket
+import ssl
+import time
 from typing import AsyncIterator, Awaitable, Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 import uuid
 
 import httpx
@@ -140,6 +143,74 @@ class StreamingTTSProvider(ABC):
     ) -> AsyncIterator[bytes]: ...
 
 
+async def _diagnose_ws_connect_failure(
+    ws_url: str, exc: Exception, elapsed_s: float
+) -> str:
+    """Safely classify WebSocket opening failures into DNS / TCP / TLS / WS stages."""
+    parsed = urlparse(ws_url)
+    host = parsed.hostname or ""
+    port = parsed.port or (443 if parsed.scheme == "wss" else 80)
+    use_tls = parsed.scheme == "wss"
+    loop = asyncio.get_running_loop()
+
+    try:
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(
+                host, port, family=socket.AF_INET, type=socket.SOCK_STREAM
+            ),
+            timeout=3.0,
+        )
+        ip = infos[0][4][0] if infos else host
+    except Exception as dns_exc:
+        return f"[DNS] failed resolving {host} via IPv4 after {elapsed_s:.1f}s ({dns_exc})"
+
+    writer = None
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(ip, port), timeout=3.0
+        )
+    except Exception as tcp_exc:
+        return (
+            f"[TCP] cannot reach {host} ({ip}:{port}) after {elapsed_s:.1f}s "
+            f"({type(tcp_exc).__name__}: {tcp_exc})"
+        )
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    if use_tls:
+        tls_writer = None
+        try:
+            ctx = ssl.create_default_context()
+            _, tls_writer = await asyncio.wait_for(
+                asyncio.open_connection(
+                    ip, port, ssl=ctx, server_hostname=host
+                ),
+                timeout=4.0,
+            )
+        except Exception as tls_exc:
+            return (
+                f"[TLS] handshake failed with {host} ({ip}:{port}) after {elapsed_s:.1f}s "
+                f"({type(tls_exc).__name__}: {tls_exc})"
+            )
+        finally:
+            if tls_writer is not None:
+                tls_writer.close()
+                try:
+                    await tls_writer.wait_closed()
+                except Exception:
+                    pass
+
+    return (
+        f"[WebSocket] upgrade failed for {host} ({ip}:{port}) after {elapsed_s:.1f}s "
+        f"({type(exc).__name__}: {exc})"
+    )
+
+
 class SarvamStreamingASRSession(StreamingASRSession):
     """Real-time streaming ASR session backed by Sarvam AI WebSocket API."""
 
@@ -222,10 +293,25 @@ class SarvamStreamingASRSession(StreamingASRSession):
         )
         url = f"{self._ws_url}?{params}"
         headers = {"Api-Subscription-Key": self._api_key}
-        timeout = max(15.0, float(get_settings().PROVIDER_TIMEOUT_SECONDS))
-        ws = await websockets.connect(
-            url, additional_headers=headers, open_timeout=timeout
-        )
+        timeout = max(25.0, float(get_settings().PROVIDER_TIMEOUT_SECONDS))
+        t0 = time.monotonic()
+        try:
+            ws = await websockets.connect(
+                url,
+                additional_headers=headers,
+                open_timeout=timeout,
+                family=socket.AF_INET,
+            )
+        except TimeoutError as exc:
+            diag = await _diagnose_ws_connect_failure(
+                self._ws_url, exc, time.monotonic() - t0
+            )
+            raise TimeoutError(diag) from exc
+        except Exception as exc:
+            diag = await _diagnose_ws_connect_failure(
+                self._ws_url, exc, time.monotonic() - t0
+            )
+            raise type(exc)(diag) if isinstance(exc, OSError) else RuntimeError(diag) from exc
         if self._closed:
             try:
                 await ws.close()
@@ -713,10 +799,13 @@ class SarvamStreamingTTSProvider(StreamingTTSProvider):
         url = f"{self._ws_url}?{urlencode({'model': self._model, 'send_completion_event': 'true'})}"
         headers = {"Api-Subscription-Key": self._api_key}
 
-        timeout = get_settings().PROVIDER_TIMEOUT_SECONDS
+        timeout = max(15.0, float(get_settings().PROVIDER_TIMEOUT_SECONDS))
         try:
             async with websockets.connect(
-                url, additional_headers=headers, open_timeout=timeout
+                url,
+                additional_headers=headers,
+                open_timeout=timeout,
+                family=socket.AF_INET,
             ) as ws:
                 config_msg = {
                     "type": "config",

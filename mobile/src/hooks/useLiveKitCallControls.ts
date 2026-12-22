@@ -9,6 +9,8 @@ import {
 } from '@livekit/react-native';
 import { ConnectionState, LocalVideoTrack, Track } from 'livekit-client';
 
+const WORKER_IDENTITY_PREFIX = 'bt-caption-worker-';
+
 export function formatCallDuration(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
@@ -87,10 +89,16 @@ export function useLiveKitCallControls(isVideoCall: boolean) {
 
   const remoteCameraTrackRef: TrackReference | undefined = cameraTracks.find(
     (ref): ref is TrackReference =>
-      isTrackReference(ref) && !ref.participant.isLocal
+      isTrackReference(ref) &&
+      !ref.participant.isLocal &&
+      !ref.participant.identity.startsWith(WORKER_IDENTITY_PREFIX)
   );
 
-  const remoteParticipant = remoteParticipants[0] ?? null;
+  // Exclude the backend translation worker so it is never mistaken for the human peer
+  const humanRemoteParticipants = remoteParticipants.filter(
+    (participant) => !participant.identity.startsWith(WORKER_IDENTITY_PREFIX)
+  );
+  const remoteParticipant = humanRemoteParticipants[0] ?? null;
 
   const statusLabel =
     connectionState === ConnectionState.Connected

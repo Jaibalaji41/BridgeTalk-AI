@@ -1,7 +1,17 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  Captions,
+  Mic,
+  MicOff,
+  PhoneCall,
+  PhoneOff,
+  Video,
+  Volume2,
+} from 'lucide-react-native';
 import { LiveKitRoom } from '@livekit/react-native';
 
 import { Avatar } from '../../src/components/Avatar';
@@ -102,11 +112,7 @@ export default function VoiceCallScreen() {
           <Text style={styles.subStatus}>Waiting for answer...</Text>
           <View style={styles.bridgeRow}>
             <LanguageBadge code={myLang} compact />
-            <Ionicons
-              name="swap-horizontal"
-              size={16}
-              color={Colors.brandSecondary}
-            />
+            <ArrowLeftRight size={16} color={Colors.brandSecondary} />
             <LanguageBadge code={remoteLang} compact />
           </View>
           {callError ? <Text style={styles.errorText}>{callError}</Text> : null}
@@ -121,7 +127,7 @@ export default function VoiceCallScreen() {
           }}
           style={styles.endCallBtn}
         >
-          <Ionicons name="call" size={26} color={Colors.textOnBrand} />
+          <PhoneOff size={26} color={Colors.textOnBrand} strokeWidth={2.2} />
         </Pressable>
       </ScreenContainer>
     );
@@ -134,7 +140,7 @@ export default function VoiceCallScreen() {
         gradientColors={Colors.gradientCallVoice}
         style={styles.endedContainer}
       >
-        <Ionicons name="alert-circle-outline" size={44} color={Colors.danger} />
+        <AlertCircle size={44} color={Colors.danger} />
         <Text style={styles.peerName}>LiveKit Unavailable</Text>
         <Text style={styles.endedReason}>
           {callError ||
@@ -220,7 +226,7 @@ function ActiveVoiceRoomContent({
   onEndCall: (duration: number) => Promise<void>;
 }) {
   const liveCaptions = useLiveCaptions(callId);
-  useTranslatedAudioTrack({
+  const trackDebug = useTranslatedAudioTrack({
     currentUserId,
     listeningMode: liveCaptions.listeningMode,
     translatedVolume: liveCaptions.translatedAudioVolume,
@@ -237,6 +243,26 @@ function ActiveVoiceRoomContent({
     remoteParticipant,
     toggleMicrophone,
   } = useLiveKitCallControls(false);
+
+  const pipelineDebug = {
+    micCaptured: !isMicMuted && isConnected,
+    livekitAudioReceived: liveCaptions.pipelineTelemetry.livekitAudioReceived,
+    workerConnected:
+      trackDebug.workerConnected ||
+      liveCaptions.pipelineTelemetry.workerConnected,
+    asrConnected: liveCaptions.pipelineTelemetry.asrConnected,
+    transcriptReceived: liveCaptions.pipelineTelemetry.transcriptReceived,
+    translationCompleted: liveCaptions.pipelineTelemetry.translationCompleted,
+    ttsGenerated: liveCaptions.pipelineTelemetry.ttsGenerated,
+    translatedAudioPublished:
+      trackDebug.translatedAudioPublished ||
+      liveCaptions.pipelineTelemetry.translatedAudioPublished,
+    translatedAudioSubscribed: trackDebug.translatedAudioSubscribed,
+    translatedAudioReceived: trackDebug.translatedAudioReceived,
+    lastStageDetail: liveCaptions.pipelineTelemetry.lastStageDetail,
+    lastErrorStage: liveCaptions.pipelineTelemetry.lastErrorStage,
+    asrStatusLabel: liveCaptions.pipelineTelemetry.asrStatusLabel,
+  };
 
   return (
     <ScreenContainer
@@ -275,11 +301,7 @@ function ActiveVoiceRoomContent({
         <Text style={styles.peerName}>{displayName}</Text>
         <View style={styles.bridgeRow}>
           <LanguageBadge code={myLang} compact />
-          <Ionicons
-            name="swap-horizontal"
-            size={16}
-            color={Colors.brandSecondary}
-          />
+          <ArrowLeftRight size={16} color={Colors.brandSecondary} />
           <LanguageBadge code={remoteLang} compact />
         </View>
         <Text style={styles.subStatus}>
@@ -309,6 +331,8 @@ function ActiveVoiceRoomContent({
         translatedAudioVolume={liveCaptions.translatedAudioVolume}
         spokenLanguage={liveCaptions.spokenLanguage}
         captionTargetLanguage={liveCaptions.captionTargetLanguage}
+        peerSpokenLanguage={liveCaptions.peerSpokenLanguage}
+        pipelineDebug={pipelineDebug}
         partials={liveCaptions.partials}
         finalCaptions={liveCaptions.finalCaptions}
         translatingInProgress={liveCaptions.translatingInProgress}
@@ -321,6 +345,7 @@ function ActiveVoiceRoomContent({
         updatingSettings={liveCaptions.updatingSettings}
         onSetConsent={liveCaptions.setSpeechConsent}
         onSetVoiceConsent={liveCaptions.setVoiceAudioConsentAndEnable}
+        onEnableCaptionsAndVoice={liveCaptions.enableCaptionsAndVoice}
         onToggleTranslatedAudio={liveCaptions.toggleTranslatedAudioEnabled}
         onToggleCaptions={liveCaptions.toggleCaptionsEnabled}
         onSelectListeningMode={liveCaptions.setListeningMode}
@@ -331,35 +356,55 @@ function ActiveVoiceRoomContent({
 
       <View style={styles.controlsDock}>
         <ControlTile
-          icon={isMicMuted ? 'mic-off' : 'mic'}
-          label={isMicMuted ? 'Unmute' : 'Mute'}
+          label={isMicMuted ? 'Muted' : 'Mic On'}
           active={isMicMuted}
           onPress={() => {
             toggleMicrophone();
           }}
-        />
+        >
+          {isMicMuted ? (
+            <MicOff size={22} color={Colors.danger} strokeWidth={2.2} />
+          ) : (
+            <Mic size={22} color={Colors.textPrimary} strokeWidth={2.2} />
+          )}
+        </ControlTile>
         <ControlTile
-          icon={speakerEnabled ? 'volume-high' : 'ear-outline'}
           label={speakerEnabled ? 'Speaker' : 'Earpiece'}
           active={speakerEnabled}
           onPress={onToggleSpeaker}
-        />
+        >
+          {speakerEnabled ? (
+            <Volume2 size={22} color={Colors.brandSecondary} strokeWidth={2.2} />
+          ) : (
+            <PhoneCall size={21} color={Colors.textPrimary} strokeWidth={2.2} />
+          )}
+        </ControlTile>
         <ControlTile
-          icon="chatbox-ellipses-outline"
           label={liveCaptions.captionsEnabled ? 'CC On' : 'CC Off'}
           active={liveCaptions.captionsEnabled}
           onPress={() => {
             liveCaptions.toggleCaptionsEnabled();
           }}
-        />
+        >
+          <Captions
+            size={22}
+            color={
+              liveCaptions.captionsEnabled
+                ? Colors.brandSecondary
+                : Colors.textSecondary
+            }
+            strokeWidth={2.2}
+          />
+        </ControlTile>
         <ControlTile
-          icon="videocam-outline"
           label="Video"
           active={false}
           onPress={() => {
             onSwitchToVideo();
           }}
-        />
+        >
+          <Video size={22} color={Colors.textPrimary} strokeWidth={2.2} />
+        </ControlTile>
       </View>
 
       <Pressable
@@ -368,19 +413,19 @@ function ActiveVoiceRoomContent({
         onPress={() => onEndCall(elapsedSeconds)}
         style={styles.endCallBtn}
       >
-        <Ionicons name="call" size={26} color={Colors.textOnBrand} />
+        <PhoneOff size={26} color={Colors.textOnBrand} strokeWidth={2.2} />
       </Pressable>
     </ScreenContainer>
   );
 }
 
 function ControlTile({
-  icon,
+  children,
   label,
   active,
   onPress,
 }: {
-  icon: keyof typeof Ionicons.glyphMap;
+  children: React.ReactNode;
   label: string;
   active: boolean;
   onPress: () => void;
@@ -388,9 +433,11 @@ function ControlTile({
   return (
     <Pressable onPress={onPress} style={styles.controlItem}>
       <View style={[styles.controlCircle, active && styles.controlCircleActive]}>
-        <Ionicons name={icon} size={22} color={Colors.textPrimary} />
+        {children}
       </View>
-      <Text style={styles.controlLabel}>{label}</Text>
+      <Text style={[styles.controlLabel, active && styles.controlLabelActive]}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -534,6 +581,10 @@ const styles = StyleSheet.create({
     ...Typography.caption,
     color: Colors.textSecondary,
   },
+  controlLabelActive: {
+    color: Colors.brandSecondary,
+    fontWeight: '600',
+  },
   endCallBtn: {
     alignSelf: 'center',
     width: 68,
@@ -542,7 +593,6 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.danger,
     alignItems: 'center',
     justifyContent: 'center',
-    transform: [{ rotate: '135deg' }],
     marginBottom: Spacing.sm,
   },
 });

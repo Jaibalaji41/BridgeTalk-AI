@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useRoomContext } from '@livekit/react-native';
 import {
   RemoteAudioTrack,
@@ -12,6 +12,13 @@ import { ListeningMode } from '../types/domain';
 
 const TRANSLATED_TRACK_PREFIX = 'translated-audio-for-';
 const WORKER_IDENTITY_PREFIX = 'bt-caption-worker-';
+
+export interface TranslatedTrackDebugStatus {
+  workerConnected: boolean;
+  translatedAudioPublished: boolean;
+  translatedAudioSubscribed: boolean;
+  translatedAudioReceived: boolean;
+}
 
 function setRemoteAudioVolume(track: RemoteAudioTrack | undefined, volume: number): void {
   if (!track) return;
@@ -49,8 +56,14 @@ export function useTranslatedAudioTrack({
   translatedVolume: number;
   translatedAudioEnabled: boolean;
   isSpeakingTranslatedAudio: boolean;
-}) {
+}): TranslatedTrackDebugStatus {
   const room = useRoomContext();
+  const [status, setStatus] = useState<TranslatedTrackDebugStatus>({
+    workerConnected: false,
+    translatedAudioPublished: false,
+    translatedAudioSubscribed: false,
+    translatedAudioReceived: false,
+  });
 
   useEffect(() => {
     if (!room || !currentUserId) return;
@@ -58,8 +71,16 @@ export function useTranslatedAudioTrack({
     const myTranslatedTrackName = `${TRANSLATED_TRACK_PREFIX}${currentUserId}`;
 
     const applyAudioMix = () => {
+      let workerConnected = false;
+      let translatedAudioPublished = false;
+      let translatedAudioSubscribed = false;
+      let translatedAudioReceived = false;
+
       for (const participant of room.remoteParticipants.values()) {
         const isWorker = participant.identity.startsWith(WORKER_IDENTITY_PREFIX);
+        if (isWorker) {
+          workerConnected = true;
+        }
 
         for (const pub of participant.audioTrackPublications.values()) {
           const trackName = pub.trackName || '';
@@ -67,6 +88,9 @@ export function useTranslatedAudioTrack({
 
           if (trackName.startsWith(TRANSLATED_TRACK_PREFIX)) {
             const isForMe = trackName === myTranslatedTrackName;
+            if (isForMe) {
+              translatedAudioPublished = true;
+            }
             const shouldSubscribe =
               isForMe &&
               translatedAudioEnabled &&
@@ -75,8 +99,14 @@ export function useTranslatedAudioTrack({
             if (remotePub.isDesired !== shouldSubscribe) {
               remotePub.setSubscribed(shouldSubscribe);
             }
+            if (isForMe && remotePub.isSubscribed) {
+              translatedAudioSubscribed = true;
+            }
 
             if (remotePub.track && remotePub.track.kind === Track.Kind.Audio) {
+              if (isForMe) {
+                translatedAudioReceived = true;
+              }
               const targetVol = shouldSubscribe ? translatedVolume : 0.0;
               setRemoteAudioVolume(remotePub.track as RemoteAudioTrack, targetVol);
             }
@@ -99,6 +129,23 @@ export function useTranslatedAudioTrack({
           }
         }
       }
+
+      setStatus((prev) => {
+        if (
+          prev.workerConnected === workerConnected &&
+          prev.translatedAudioPublished === translatedAudioPublished &&
+          prev.translatedAudioSubscribed === translatedAudioSubscribed &&
+          prev.translatedAudioReceived === translatedAudioReceived
+        ) {
+          return prev;
+        }
+        return {
+          workerConnected,
+          translatedAudioPublished,
+          translatedAudioSubscribed,
+          translatedAudioReceived,
+        };
+      });
     };
 
     applyAudioMix();
@@ -109,15 +156,28 @@ export function useTranslatedAudioTrack({
     ) => {
       applyAudioMix();
     };
+    const onParticipantEvent = (_participant: RemoteParticipant) => {
+      applyAudioMix();
+    };
 
+    room.on(RoomEvent.ParticipantConnected, onParticipantEvent);
+    room.on(RoomEvent.ParticipantDisconnected, onParticipantEvent);
     room.on(RoomEvent.TrackPublished, onTrackEvent);
+    room.on(RoomEvent.TrackUnpublished, onTrackEvent);
     room.on(RoomEvent.TrackSubscribed, applyAudioMix);
     room.on(RoomEvent.TrackUnsubscribed, applyAudioMix);
+    room.on(RoomEvent.TrackMuted, applyAudioMix);
+    room.on(RoomEvent.TrackUnmuted, applyAudioMix);
 
     return () => {
+      room.off(RoomEvent.ParticipantConnected, onParticipantEvent);
+      room.off(RoomEvent.ParticipantDisconnected, onParticipantEvent);
       room.off(RoomEvent.TrackPublished, onTrackEvent);
+      room.off(RoomEvent.TrackUnpublished, onTrackEvent);
       room.off(RoomEvent.TrackSubscribed, applyAudioMix);
       room.off(RoomEvent.TrackUnsubscribed, applyAudioMix);
+      room.off(RoomEvent.TrackMuted, applyAudioMix);
+      room.off(RoomEvent.TrackUnmuted, applyAudioMix);
     };
   }, [
     currentUserId,
@@ -127,4 +187,6 @@ export function useTranslatedAudioTrack({
     translatedAudioEnabled,
     translatedVolume,
   ]);
+
+  return status;
 }

@@ -1,7 +1,19 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  Captions,
+  Mic,
+  MicOff,
+  PhoneCall,
+  PhoneOff,
+  RefreshCw,
+  Video,
+  VideoOff,
+  Volume2,
+} from 'lucide-react-native';
 import { LiveKitRoom, VideoTrack } from '@livekit/react-native';
 
 import { Avatar } from '../../src/components/Avatar';
@@ -92,11 +104,7 @@ export default function VideoCallScreen() {
           </View>
           <View style={styles.bridgeRow}>
             <LanguageBadge code={myLang} compact />
-            <Ionicons
-              name="swap-horizontal"
-              size={14}
-              color={Colors.brandSecondary}
-            />
+            <ArrowLeftRight size={14} color={Colors.brandSecondary} />
             <LanguageBadge code={remoteLang} compact />
           </View>
         </View>
@@ -119,7 +127,7 @@ export default function VideoCallScreen() {
           }}
           style={styles.cancelCircleBtn}
         >
-          <Ionicons name="call" size={26} color={Colors.textOnBrand} />
+          <PhoneOff size={26} color={Colors.textOnBrand} strokeWidth={2.2} />
         </Pressable>
       </ScreenContainer>
     );
@@ -132,7 +140,7 @@ export default function VideoCallScreen() {
         gradientColors={Colors.gradientCallVideo}
         style={styles.endedContainer}
       >
-        <Ionicons name="alert-circle-outline" size={44} color={Colors.danger} />
+        <AlertCircle size={44} color={Colors.danger} />
         <Text style={styles.endedTitle}>LiveKit Unavailable</Text>
         <Text style={styles.endedReason}>
           {callError ||
@@ -210,7 +218,7 @@ function ActiveVideoRoomContent({
   onEndCall: (duration: number) => Promise<void>;
 }) {
   const liveCaptions = useLiveCaptions(callId);
-  useTranslatedAudioTrack({
+  const trackDebug = useTranslatedAudioTrack({
     currentUserId,
     listeningMode: liveCaptions.listeningMode,
     translatedVolume: liveCaptions.translatedAudioVolume,
@@ -233,6 +241,26 @@ function ActiveVideoRoomContent({
     toggleCamera,
     switchCamera,
   } = useLiveKitCallControls(true);
+
+  const pipelineDebug = {
+    micCaptured: !isMicMuted && isConnected,
+    livekitAudioReceived: liveCaptions.pipelineTelemetry.livekitAudioReceived,
+    workerConnected:
+      trackDebug.workerConnected ||
+      liveCaptions.pipelineTelemetry.workerConnected,
+    asrConnected: liveCaptions.pipelineTelemetry.asrConnected,
+    transcriptReceived: liveCaptions.pipelineTelemetry.transcriptReceived,
+    translationCompleted: liveCaptions.pipelineTelemetry.translationCompleted,
+    ttsGenerated: liveCaptions.pipelineTelemetry.ttsGenerated,
+    translatedAudioPublished:
+      trackDebug.translatedAudioPublished ||
+      liveCaptions.pipelineTelemetry.translatedAudioPublished,
+    translatedAudioSubscribed: trackDebug.translatedAudioSubscribed,
+    translatedAudioReceived: trackDebug.translatedAudioReceived,
+    lastStageDetail: liveCaptions.pipelineTelemetry.lastStageDetail,
+    lastErrorStage: liveCaptions.pipelineTelemetry.lastErrorStage,
+    asrStatusLabel: liveCaptions.pipelineTelemetry.asrStatusLabel,
+  };
 
   return (
     <ScreenContainer
@@ -263,11 +291,7 @@ function ActiveVideoRoomContent({
         </View>
         <View style={styles.bridgeRow}>
           <LanguageBadge code={myLang} compact />
-          <Ionicons
-            name="swap-horizontal"
-            size={13}
-            color={Colors.brandSecondary}
-          />
+          <ArrowLeftRight size={13} color={Colors.brandSecondary} />
           <LanguageBadge code={remoteLang} compact />
         </View>
       </View>
@@ -307,11 +331,7 @@ function ActiveVideoRoomContent({
             />
           ) : (
             <View style={styles.selfOff}>
-              <Ionicons
-                name="videocam-off-outline"
-                size={24}
-                color={Colors.textMuted}
-              />
+              <VideoOff size={24} color={Colors.textMuted} />
               <Text style={styles.pipLabel}>
                 {isCameraEnabled ? localUserName : 'Cam Off'}
               </Text>
@@ -348,6 +368,8 @@ function ActiveVideoRoomContent({
         translatedAudioVolume={liveCaptions.translatedAudioVolume}
         spokenLanguage={liveCaptions.spokenLanguage}
         captionTargetLanguage={liveCaptions.captionTargetLanguage}
+        peerSpokenLanguage={liveCaptions.peerSpokenLanguage}
+        pipelineDebug={pipelineDebug}
         partials={liveCaptions.partials}
         finalCaptions={liveCaptions.finalCaptions}
         translatingInProgress={liveCaptions.translatingInProgress}
@@ -360,6 +382,7 @@ function ActiveVideoRoomContent({
         updatingSettings={liveCaptions.updatingSettings}
         onSetConsent={liveCaptions.setSpeechConsent}
         onSetVoiceConsent={liveCaptions.setVoiceAudioConsentAndEnable}
+        onEnableCaptionsAndVoice={liveCaptions.enableCaptionsAndVoice}
         onToggleTranslatedAudio={liveCaptions.toggleTranslatedAudioEnabled}
         onToggleCaptions={liveCaptions.toggleCaptionsEnabled}
         onSelectListeningMode={liveCaptions.setListeningMode}
@@ -375,11 +398,11 @@ function ActiveVideoRoomContent({
           onPress={() => toggleMicrophone()}
           style={[styles.dockBtn, isMicMuted && styles.dockBtnActive]}
         >
-          <Ionicons
-            name={isMicMuted ? 'mic-off' : 'mic'}
-            size={21}
-            color={Colors.textPrimary}
-          />
+          {isMicMuted ? (
+            <MicOff size={21} color={Colors.danger} strokeWidth={2.2} />
+          ) : (
+            <Mic size={21} color={Colors.textPrimary} strokeWidth={2.2} />
+          )}
         </Pressable>
 
         <Pressable
@@ -388,11 +411,11 @@ function ActiveVideoRoomContent({
           onPress={() => toggleCamera()}
           style={[styles.dockBtn, !isCameraEnabled && styles.dockBtnActive]}
         >
-          <Ionicons
-            name={isCameraEnabled ? 'videocam' : 'videocam-off'}
-            size={21}
-            color={Colors.textPrimary}
-          />
+          {isCameraEnabled ? (
+            <Video size={21} color={Colors.textPrimary} strokeWidth={2.2} />
+          ) : (
+            <VideoOff size={21} color={Colors.danger} strokeWidth={2.2} />
+          )}
         </Pressable>
 
         <Pressable
@@ -401,11 +424,7 @@ function ActiveVideoRoomContent({
           onPress={() => switchCamera()}
           style={styles.dockBtn}
         >
-          <Ionicons
-            name="camera-reverse-outline"
-            size={21}
-            color={Colors.textPrimary}
-          />
+          <RefreshCw size={20} color={Colors.textPrimary} strokeWidth={2.2} />
         </Pressable>
 
         <Pressable
@@ -414,10 +433,30 @@ function ActiveVideoRoomContent({
           onPress={onToggleSpeaker}
           style={[styles.dockBtn, speakerEnabled && styles.dockBtnActive]}
         >
-          <Ionicons
-            name={speakerEnabled ? 'volume-high' : 'ear-outline'}
+          {speakerEnabled ? (
+            <Volume2 size={21} color={Colors.brandSecondary} strokeWidth={2.2} />
+          ) : (
+            <PhoneCall size={20} color={Colors.textPrimary} strokeWidth={2.2} />
+          )}
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={liveCaptions.captionsEnabled ? 'Hide captions' : 'Show captions'}
+          onPress={() => liveCaptions.toggleCaptionsEnabled()}
+          style={[
+            styles.dockBtn,
+            liveCaptions.captionsEnabled && styles.dockBtnActive,
+          ]}
+        >
+          <Captions
             size={21}
-            color={Colors.textPrimary}
+            color={
+              liveCaptions.captionsEnabled
+                ? Colors.brandSecondary
+                : Colors.textSecondary
+            }
+            strokeWidth={2.2}
           />
         </Pressable>
 
@@ -427,7 +466,7 @@ function ActiveVideoRoomContent({
           onPress={() => onEndCall(elapsedSeconds)}
           style={styles.endBtn}
         >
-          <Ionicons name="call" size={22} color={Colors.textOnBrand} />
+          <PhoneOff size={22} color={Colors.textOnBrand} strokeWidth={2.2} />
         </Pressable>
       </View>
     </ScreenContainer>
@@ -580,7 +619,6 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.danger,
     alignItems: 'center',
     justifyContent: 'center',
-    transform: [{ rotate: '135deg' }],
     marginBottom: Spacing.sm,
   },
   bottomDock: {
@@ -599,6 +637,8 @@ const styles = StyleSheet.create({
     height: 46,
     borderRadius: 23,
     backgroundColor: Colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: Colors.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -614,6 +654,5 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.danger,
     alignItems: 'center',
     justifyContent: 'center',
-    transform: [{ rotate: '135deg' }],
   },
 });

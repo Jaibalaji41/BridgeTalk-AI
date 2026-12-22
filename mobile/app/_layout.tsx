@@ -1,5 +1,8 @@
 import React, { useEffect } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useFonts } from 'expo-font';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -8,12 +11,19 @@ import { AuthProvider, useAuth } from '../src/context/AuthContext';
 import { CallProvider } from '../src/context/CallContext';
 import { ensureLiveKitGlobalsRegistered } from '../src/services/livekitInit';
 
+SplashScreen.preventAutoHideAsync().catch(() => {});
 ensureLiveKitGlobalsRegistered();
 
-function RootNavigator() {
+function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
   const { user, isHydrating, hasSeenOnboarding } = useAuth();
   const segments = useSegments();
   const router = useRouter();
+
+  useEffect(() => {
+    if (!isHydrating && fontsLoaded) {
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [fontsLoaded, isHydrating]);
 
   useEffect(() => {
     if (isHydrating) return;
@@ -70,12 +80,14 @@ function RootNavigator() {
 }
 
 export default function RootLayout() {
+  const [fontsLoaded] = useFonts(Ionicons.font);
+
   return (
     <SafeAreaProvider>
       <AuthProvider>
         <CallProvider>
           <StatusBar style="light" />
-          <RootNavigator />
+          <RootNavigator fontsLoaded={fontsLoaded} />
         </CallProvider>
       </AuthProvider>
     </SafeAreaProvider>

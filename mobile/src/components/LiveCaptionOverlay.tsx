@@ -7,13 +7,24 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Bug,
+  CheckCircle2,
+  Languages,
+  ShieldCheck,
+  Volume2,
+  X,
+  XCircle,
+} from 'lucide-react-native';
 
 import { Colors, Radii, Spacing, Typography } from '../constants/tokens';
 import {
   CallCaptionsConfig,
   ListeningMode,
   LiveCaptionPayload,
+  PipelineDebugState,
   SupportedLanguageCode,
 } from '../types/domain';
 import { InCallLanguageModal } from './InCallLanguageModal';
@@ -31,6 +42,8 @@ interface LiveCaptionOverlayProps {
   translatedAudioVolume: number;
   spokenLanguage: SupportedLanguageCode;
   captionTargetLanguage: SupportedLanguageCode;
+  peerSpokenLanguage?: SupportedLanguageCode | null;
+  pipelineDebug?: PipelineDebugState;
   partials: LiveCaptionPayload[];
   finalCaptions: LiveCaptionPayload[];
   translatingInProgress: boolean;
@@ -43,6 +56,7 @@ interface LiveCaptionOverlayProps {
   updatingSettings: boolean;
   onSetConsent: (granted: boolean) => Promise<void>;
   onSetVoiceConsent: (granted: boolean) => Promise<void>;
+  onEnableCaptionsAndVoice?: () => Promise<void>;
   onToggleTranslatedAudio: () => Promise<void>;
   onToggleCaptions: () => Promise<void>;
   onSelectListeningMode: (mode: ListeningMode) => Promise<void>;
@@ -66,6 +80,8 @@ export function LiveCaptionOverlay({
   translatedAudioVolume,
   spokenLanguage,
   captionTargetLanguage,
+  peerSpokenLanguage,
+  pipelineDebug,
   partials,
   finalCaptions,
   translatingInProgress,
@@ -78,6 +94,7 @@ export function LiveCaptionOverlay({
   updatingSettings,
   onSetConsent,
   onSetVoiceConsent,
+  onEnableCaptionsAndVoice,
   onToggleTranslatedAudio,
   onToggleCaptions,
   onSelectListeningMode,
@@ -87,73 +104,79 @@ export function LiveCaptionOverlay({
 }: LiveCaptionOverlayProps) {
   const [langModalVisible, setLangModalVisible] = useState(false);
   const [audioModalVisible, setAudioModalVisible] = useState(false);
+  const [debugExpanded, setDebugExpanded] = useState(false);
 
   const visibleFinals = finalCaptions.slice(-2);
   const providerReady =
     config === null ? true : config.asr_ready && config.translation_ready;
   const activeError = captionError || ttsError;
+  const peerLangDisplay = (
+    peerSpokenLanguage ||
+    config?.peer_state.spoken_language_code ||
+    captionTargetLanguage
+  ).toUpperCase();
+  const readLangDisplay = captionTargetLanguage.toUpperCase();
 
   return (
     <View style={styles.wrapper}>
       {!speechConsentGranted ? (
         <View style={styles.consentCard}>
           <View style={styles.consentHeader}>
-            <Ionicons
-              name="shield-checkmark-outline"
-              size={18}
-              color={Colors.brandSecondary}
-            />
+            <ShieldCheck size={18} color={Colors.brandSecondary} />
             <Text style={styles.consentTitle}>
               Speech & Voice Translation Consent
             </Text>
           </View>
           <Text style={styles.consentBody}>
-            Allow BridgeTalk AI to process your speech for live translated
-            captions ({spokenLanguage.toUpperCase()} ↔{' '}
-            {config?.peer_state.spoken_language_code.toUpperCase() || 'PEER'}).
-            Translated voice uses a distinct studio voice and never imitates the
-            speaker.
+            Allow BridgeTalk AI to process speech for live translated captions (
+            {spokenLanguage.toUpperCase()} ↔ {peerLangDisplay}) and studio
+            voice output.
           </Text>
           <View style={styles.consentActions}>
             <Pressable
               disabled={updatingSettings}
-              onPress={() => onSetConsent(true)}
+              onPress={() =>
+                onEnableCaptionsAndVoice
+                  ? onEnableCaptionsAndVoice()
+                  : onSetConsent(true)
+              }
               style={styles.consentGrantBtn}
             >
               {updatingSettings ? (
                 <ActivityIndicator size="small" color={Colors.textOnBrand} />
               ) : (
                 <Text style={styles.consentGrantText}>
-                  Enable Live Captions
+                  Enable Captions + Voice
                 </Text>
               )}
             </Pressable>
             <Pressable
-              onPress={() => setAudioModalVisible(true)}
+              disabled={updatingSettings}
+              onPress={() => onSetConsent(true)}
               style={styles.langQuickBtn}
             >
-              <Ionicons
-                name="volume-high-outline"
-                size={15}
-                color={Colors.brandTeal}
-              />
-              <Text style={[styles.langQuickText, { color: Colors.brandTeal }]}>
-                Voice AI
-              </Text>
+              <Text style={styles.langQuickText}>CC Only</Text>
             </Pressable>
             <Pressable
               onPress={() => setLangModalVisible(true)}
               style={styles.langQuickBtn}
             >
-              <Ionicons
-                name="language-outline"
-                size={15}
-                color={Colors.brandSecondary}
-              />
+              <Languages size={15} color={Colors.brandSecondary} />
               <Text style={styles.langQuickText}>
-                {spokenLanguage.toUpperCase()}/{captionTargetLanguage.toUpperCase()}
+                {spokenLanguage.toUpperCase()}/{readLangDisplay}
               </Text>
             </Pressable>
+            {pipelineDebug ? (
+              <Pressable
+                onPress={() => setDebugExpanded((prev) => !prev)}
+                style={[
+                  styles.langQuickBtn,
+                  debugExpanded && styles.debugBtnActive,
+                ]}
+              >
+                <Bug size={14} color={Colors.brandTeal} />
+              </Pressable>
+            ) : null}
           </View>
         </View>
       ) : (
@@ -161,7 +184,8 @@ export function LiveCaptionOverlay({
           <View style={styles.activeBarLeft}>
             <View style={styles.liveDot} />
             <Text style={styles.activeBarText} numberOfLines={1}>
-              {spokenLanguage.toUpperCase()}→{captionTargetLanguage.toUpperCase()} •{' '}
+              {spokenLanguage.toUpperCase()}↔{peerLangDisplay} (CC:
+              {readLangDisplay}) •{' '}
               {translatedAudioEnabled
                 ? `Voice:${listeningMode.toUpperCase()}`
                 : 'Audio:Off'}{' '}
@@ -191,6 +215,21 @@ export function LiveCaptionOverlay({
             >
               <Text style={styles.miniBtnText}>Lang</Text>
             </Pressable>
+            {pipelineDebug ? (
+              <Pressable
+                onPress={() => setDebugExpanded((prev) => !prev)}
+                style={[styles.miniBtn, debugExpanded && styles.voiceActiveBtn]}
+              >
+                <Text
+                  style={[
+                    styles.miniBtnText,
+                    debugExpanded && { color: Colors.brandTeal },
+                  ]}
+                >
+                  Debug
+                </Text>
+              </Pressable>
+            ) : null}
             <Pressable
               disabled={updatingSettings}
               onPress={() => onSetConsent(false)}
@@ -202,9 +241,17 @@ export function LiveCaptionOverlay({
         </View>
       )}
 
+      {debugExpanded && pipelineDebug ? (
+        <PipelineDebugPanel
+          debug={pipelineDebug}
+          lastTranslationLatencyMs={lastTranslationLatencyMs}
+          lastTtsLatencyMs={lastTtsLatencyMs}
+        />
+      ) : null}
+
       {speechConsentGranted && !providerReady ? (
         <View style={styles.errorBar}>
-          <Ionicons name="warning-outline" size={16} color={Colors.warning} />
+          <AlertTriangle size={16} color={Colors.warning} />
           <Text style={styles.warningText}>
             Backend ASR/Translation keys are not configured ({config?.asr_provider}).
           </Text>
@@ -213,10 +260,10 @@ export function LiveCaptionOverlay({
 
       {activeError ? (
         <View style={styles.errorBar}>
-          <Ionicons name="alert-circle-outline" size={16} color={Colors.danger} />
+          <AlertCircle size={16} color={Colors.danger} />
           <Text style={styles.errorText}>{activeError}</Text>
           <Pressable onPress={onDismissError} hitSlop={8}>
-            <Ionicons name="close" size={16} color={Colors.textSecondary} />
+            <X size={16} color={Colors.textSecondary} />
           </Pressable>
         </View>
       ) : null}
@@ -261,11 +308,7 @@ export function LiveCaptionOverlay({
                     <Text style={styles.finalBadge}>FINAL</Text>
                     {isSpeakingThis ? (
                       <View style={styles.speakingPill}>
-                        <Ionicons
-                          name="volume-high"
-                          size={10}
-                          color={Colors.brandTeal}
-                        />
+                        <Volume2 size={10} color={Colors.brandTeal} />
                         <Text style={styles.speakingText}>SPEAKING</Text>
                       </View>
                     ) : null}
@@ -359,6 +402,69 @@ export function LiveCaptionOverlay({
         onSelectListeningMode={onSelectListeningMode}
         onChangeVolume={onChangeVolume}
       />
+    </View>
+  );
+}
+
+function PipelineDebugPanel({
+  debug,
+  lastTranslationLatencyMs,
+  lastTtsLatencyMs,
+}: {
+  debug: PipelineDebugState;
+  lastTranslationLatencyMs: number | null;
+  lastTtsLatencyMs: number | null;
+}) {
+  const rows: { label: string; ok: boolean; note?: string }[] = [
+    { label: 'Microphone captured', ok: debug.micCaptured },
+    { label: 'LiveKit worker joined', ok: debug.workerConnected },
+    { label: 'LiveKit audio received', ok: debug.livekitAudioReceived },
+    { label: 'ASR connected', ok: debug.asrConnected, note: debug.asrStatusLabel },
+    { label: 'Transcript received', ok: debug.transcriptReceived },
+    {
+      label: 'Translation completed',
+      ok: debug.translationCompleted,
+      note:
+        lastTranslationLatencyMs !== null
+          ? `${lastTranslationLatencyMs}ms`
+          : undefined,
+    },
+    {
+      label: 'TTS generated',
+      ok: debug.ttsGenerated,
+      note: lastTtsLatencyMs !== null ? `${lastTtsLatencyMs}ms` : undefined,
+    },
+    { label: 'Translated audio published', ok: debug.translatedAudioPublished },
+    {
+      label: 'Translated audio subscribed',
+      ok: debug.translatedAudioSubscribed,
+    },
+    { label: 'Translated audio received', ok: debug.translatedAudioReceived },
+  ];
+
+  return (
+    <View style={styles.debugCard}>
+      <Text style={styles.debugTitle}>PIPELINE DIAGNOSTICS</Text>
+      <View style={styles.debugGrid}>
+        {rows.map((row) => (
+          <View key={row.label} style={styles.debugRow}>
+            {row.ok ? (
+              <CheckCircle2 size={12} color={Colors.success} />
+            ) : (
+              <XCircle size={12} color={Colors.textMuted} />
+            )}
+            <Text style={styles.debugLabel} numberOfLines={1}>
+              {row.label}
+              {row.note ? ` (${row.note})` : ''}
+            </Text>
+          </View>
+        ))}
+      </View>
+      {debug.lastStageDetail ? (
+        <Text style={styles.debugDetail} numberOfLines={2}>
+          {debug.lastStageDetail}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -595,5 +701,42 @@ const styles = StyleSheet.create({
   failedTag: {
     ...Typography.caption,
     color: Colors.danger,
+  },
+  debugBtnActive: {
+    borderColor: Colors.brandTeal,
+  },
+  debugCard: {
+    backgroundColor: 'rgba(9, 14, 26, 0.92)',
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+    borderRadius: Radii.md,
+    padding: Spacing.xs + 2,
+    gap: 5,
+  },
+  debugTitle: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    color: Colors.brandSecondary,
+  },
+  debugGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  debugRow: {
+    width: '48%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  debugLabel: {
+    fontSize: 10,
+    color: Colors.textSecondary,
+    flex: 1,
+  },
+  debugDetail: {
+    fontSize: 10,
+    color: Colors.textMuted,
   },
 });

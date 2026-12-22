@@ -63,10 +63,12 @@ class CallCaptionWorker:
         self._room: rtc.Room | None = None
         self._task: asyncio.Task | None = None
         self._participant_tasks: dict[uuid.UUID, asyncio.Task] = {}
+        self._starting_tasks: dict[uuid.UUID, asyncio.Task] = {}
         self._participant_tracks: dict[uuid.UUID, rtc.Track] = {}
         self._asr_sessions: dict[uuid.UUID, StreamingASRSession] = {}
         self._participant_languages: dict[uuid.UUID, str] = {}
         self._tts_sources: dict[uuid.UUID, rtc.AudioSource] = {}
+        self._debug_emitted: set[tuple[str, uuid.UUID | None]] = set()
         self._sync_lock = asyncio.Lock()
         self._stopped = False
 
@@ -86,7 +88,10 @@ class CallCaptionWorker:
     async def stop(self) -> None:
         self._stopped = True
         await tts_dispatcher.stop_call(self.call_id)
-        for speaker_id in list(self._participant_tasks.keys()):
+        speaker_ids = set(self._participant_tasks.keys()) | set(
+            self._starting_tasks.keys()
+        )
+        for speaker_id in list(speaker_ids):
             await self._stop_speaker_stream(speaker_id)
         for source in list(self._tts_sources.values()):
             try:
@@ -165,15 +170,16 @@ class CallCaptionWorker:
                         continue
 
                     prev_lang = self._participant_languages.get(uid)
-                    if uid in self._participant_tasks and prev_lang != spoken_lang:
+                    track = self._participant_tracks.get(uid)
+                    is_running = (
+                        uid in self._participant_tasks or uid in self._starting_tasks
+                    )
+                    if is_running and prev_lang is not None and prev_lang != spoken_lang:
                         await self._stop_speaker_stream(uid)
-                        track = self._participant_tracks.get(uid)
                         if track is not None:
-                            await self._start_speaker_stream(uid, track, spoken_lang)
-                    elif uid not in self._participant_tasks:
-                        track = self._participant_tracks.get(uid)
-                        if track is not None:
-                            await self._start_speaker_stream(uid, track, spoken_lang)
+                            self._schedule_speaker_start(uid, track, spoken_lang)
+                    elif not is_running and track is not None:
+                        self._schedule_speaker_start(uid, track, spoken_lang)
 
         if should_stop:
             await self.stop()
@@ -185,7 +191,7 @@ class CallCaptionWorker:
             room=self.room_name,
             can_publish=True,
             can_subscribe=True,
-            hidden=True,
+            hidden=False,
         )
         return (
             AccessToken(
@@ -216,6 +222,10 @@ class CallCaptionWorker:
             options.source = rtc.TrackSource.SOURCE_MICROPHONE
             await room.local_participant.publish_track(track, options)
             self._tts_sources[recipient_id] = source
+        await self._emit_debug_stage(
+            "tts_track_published",
+            f"Published translated audio tracks for call ({len(self._tts_sources)} channels).",
+        )
 
     async def _push_translated_pcm16_frame(
         self, recipient_id: uuid.UUID, pcm_bytes: bytes, cancel_event: asyncio.Event
@@ -232,7 +242,13 @@ class CallCaptionWorker:
             samples_per_channel=FRAME_SAMPLES_20MS,
         )
         await source.capture_frame(frame)
-        await asyncio.sleep(0.02)
+        if ("tts_audio_pushed", recipient_id) not in self._debug_emitted:
+            self._debug_emitted.add(("tts_audio_pushed", recipient_id))
+            await self._emit_debug_stage(
+                "tts_audio_pushed",
+                "Streaming translated speech frames to LiveKit audio track.",
+                speaker_id=recipient_id,
+            )
 
     async def _run_with_reconnect(self) -> None:
         settings = get_settings()
@@ -259,6 +275,13 @@ class CallCaptionWorker:
                 except ValueError:
                     return
                 self._participant_tracks[speaker_id] = track
+                asyncio.create_task(
+                    self._emit_debug_stage(
+                        "mic_track_subscribed",
+                        "Worker subscribed to participant microphone track.",
+                        speaker_id=speaker_id,
+                    )
+                )
                 asyncio.create_task(self.sync_participant_preferences())
 
             @room.on("track_unsubscribed")
@@ -307,6 +330,10 @@ class CallCaptionWorker:
                 token = self._mint_worker_token()
                 await room.connect(settings.LIVEKIT_URL, token)
                 attempt = 0
+                await self._emit_debug_stage(
+                    "worker_joined",
+                    f"Translation worker joined LiveKit room {self.room_name}.",
+                )
                 await self._ensure_translated_audio_tracks(room)
 
                 for participant in room.remote_participants.values():
@@ -351,44 +378,117 @@ class CallCaptionWorker:
             attempt += 1
             await asyncio.sleep(min(10, 2 ** min(attempt, 3)))
 
-    async def _start_speaker_stream(
+    def _schedule_speaker_start(
         self, speaker_id: uuid.UUID, track: rtc.Track, language_code: str
     ) -> None:
         if self._stopped:
             return
-        await self._stop_speaker_stream(speaker_id)
-        try:
-            asr = create_asr_session()
-        except ProviderConfigurationError as exc:
-            await self._emit_call_error(str(exc))
+        existing = self._starting_tasks.get(speaker_id)
+        if existing and not existing.done():
             return
+        self._participant_languages[speaker_id] = language_code
+        task = asyncio.create_task(
+            self._start_speaker_stream(speaker_id, track, language_code)
+        )
+        self._starting_tasks[speaker_id] = task
 
-        async def _on_transcript(evt) -> None:
-            await caption_pipeline.process_asr_transcript(
-                call_id=self.call_id,
+    async def _start_speaker_stream(
+        self, speaker_id: uuid.UUID, track: rtc.Track, language_code: str
+    ) -> None:
+        try:
+            if self._stopped:
+                return
+            await self._stop_speaker_stream(speaker_id, cancel_starting=False)
+            self._participant_languages[speaker_id] = language_code
+            try:
+                asr = create_asr_session()
+            except ProviderConfigurationError as exc:
+                await self._emit_call_error(str(exc))
+                return
+
+            async def _on_transcript(evt) -> None:
+                if ("transcript_received", speaker_id) not in self._debug_emitted:
+                    self._debug_emitted.add(("transcript_received", speaker_id))
+                    await self._emit_debug_stage(
+                        "transcript_received",
+                        f"ASR transcript received ({language_code}).",
+                        speaker_id=speaker_id,
+                    )
+                await caption_pipeline.process_asr_transcript(
+                    call_id=self.call_id,
+                    speaker_id=speaker_id,
+                    event=evt,
+                    session_factory=self._session_factory,
+                )
+
+            async def _on_error(msg: str) -> None:
+                await self._emit_call_error(msg)
+
+            await self._emit_debug_stage(
+                "asr_connecting",
+                f"Connecting Sarvam ASR session ({language_code})...",
                 speaker_id=speaker_id,
-                event=evt,
-                session_factory=self._session_factory,
             )
 
-        async def _on_error(msg: str) -> None:
-            await self._emit_call_error(msg)
+            connected = False
+            last_exc: Exception | None = None
+            for recovery_attempt in range(1, 3):
+                if (
+                    self._stopped
+                    or self._participant_tracks.get(speaker_id) is not track
+                ):
+                    return
+                try:
+                    await asr.connect(language_code, _on_transcript, _on_error)
+                    connected = True
+                    break
+                except asyncio.CancelledError:
+                    await asr.close()
+                    return
+                except Exception as exc:
+                    last_exc = exc
+                    logger.warning(
+                        "ASR connect recovery attempt %s failed for speaker %s (%s): %s",
+                        recovery_attempt,
+                        speaker_id,
+                        language_code,
+                        exc,
+                    )
+                    if recovery_attempt < 2 and not self._stopped:
+                        await asyncio.sleep(2.0 * recovery_attempt)
 
-        try:
-            await asr.connect(language_code, _on_transcript, _on_error)
-        except Exception as exc:
-            await self._emit_call_error(f"Failed starting ASR session: {exc}")
-            return
+            if not connected:
+                await self._emit_debug_stage(
+                    "asr_failed",
+                    f"ASR connection failed: {last_exc}",
+                    speaker_id=speaker_id,
+                )
+                await self._emit_call_error(
+                    f"Failed starting ASR session: {last_exc}"
+                )
+                return
 
-        if self._stopped:
-            await asr.close()
-            return
+            if (
+                self._stopped
+                or self._participant_tracks.get(speaker_id) is not track
+            ):
+                await asr.close()
+                return
 
-        self._asr_sessions[speaker_id] = asr
-        self._participant_languages[speaker_id] = language_code
-        self._participant_tasks[speaker_id] = asyncio.create_task(
-            self._pump_audio_track(speaker_id, track, asr)
-        )
+            self._asr_sessions[speaker_id] = asr
+            self._participant_languages[speaker_id] = language_code
+            await self._emit_debug_stage(
+                "asr_connected",
+                f"Sarvam ASR connected ({language_code}).",
+                speaker_id=speaker_id,
+            )
+            self._participant_tasks[speaker_id] = asyncio.create_task(
+                self._pump_audio_track(speaker_id, track, asr)
+            )
+        finally:
+            current = asyncio.current_task()
+            if self._starting_tasks.get(speaker_id) is current:
+                self._starting_tasks.pop(speaker_id, None)
 
     async def _pump_audio_track(
         self, speaker_id: uuid.UUID, track: rtc.Track, asr: StreamingASRSession
@@ -403,6 +503,13 @@ class CallCaptionWorker:
                 if self._stopped:
                     break
                 pcm_bytes = bytes(event.frame.data)
+                if pcm_bytes and ("mic_audio_received", speaker_id) not in self._debug_emitted:
+                    self._debug_emitted.add(("mic_audio_received", speaker_id))
+                    await self._emit_debug_stage(
+                        "mic_audio_received",
+                        "LiveKit microphone audio frames flowing to ASR.",
+                        speaker_id=speaker_id,
+                    )
                 await asr.send_audio_pcm16(pcm_bytes)
         except asyncio.CancelledError:
             await asr.flush()
@@ -412,7 +519,17 @@ class CallCaptionWorker:
             await audio_stream.aclose()
             self._participant_tasks.pop(speaker_id, None)
 
-    async def _stop_speaker_stream(self, speaker_id: uuid.UUID) -> None:
+    async def _stop_speaker_stream(
+        self, speaker_id: uuid.UUID, cancel_starting: bool = True
+    ) -> None:
+        if cancel_starting:
+            start_task = self._starting_tasks.pop(speaker_id, None)
+            if (
+                start_task
+                and not start_task.done()
+                and start_task is not asyncio.current_task()
+            ):
+                start_task.cancel()
         task = self._participant_tasks.pop(speaker_id, None)
         if task and not task.done():
             task.cancel()
@@ -421,6 +538,28 @@ class CallCaptionWorker:
         if asr is not None:
             await asr.flush()
             await asr.close()
+
+    async def _emit_debug_stage(
+        self,
+        stage: str,
+        detail: str,
+        speaker_id: uuid.UUID | None = None,
+    ) -> None:
+        participants = await asyncio.to_thread(self._load_call_participant_ids_sync)
+        if participants is None:
+            return
+        caller_id, callee_id = participants
+        await signaling_manager.notify_call_participants(
+            caller_id,
+            callee_id,
+            "caption.debug",
+            {
+                "call_id": str(self.call_id),
+                "stage": stage,
+                "detail": detail,
+                "speaker_id": str(speaker_id) if speaker_id else None,
+            },
+        )
 
     async def _emit_call_error(self, message: str) -> None:
         participants = await asyncio.to_thread(self._load_call_participant_ids_sync)

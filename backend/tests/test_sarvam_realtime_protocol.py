@@ -1,11 +1,13 @@
 import asyncio
 import base64
 import json
+import socket
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 import uuid
 
 from fastapi.testclient import TestClient
+import jwt as pyjwt
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -93,7 +95,8 @@ def test_sarvam_asr_realtime_protocol_audio_and_events(monkeypatch) -> None:
         assert captured_connect[0]["kwargs"]["additional_headers"] == {
             "Api-Subscription-Key": "test-key"
         }
-        assert captured_connect[0]["kwargs"]["open_timeout"] >= 15.0
+        assert captured_connect[0]["kwargs"]["open_timeout"] >= 25.0
+        assert captured_connect[0]["kwargs"]["family"] == socket.AF_INET
 
         # Send PCM16 audio frame and verify audio_input payload format
         sample_pcm = b"\x01\x02" * 160
@@ -435,3 +438,42 @@ def test_consent_same_language_skip_and_two_way_audio_isolation(
     finally:
         asyncio.run(tts_dispatcher.stop_call(call_uuid))
         get_settings.cache_clear()
+
+
+def test_worker_token_is_visible_and_diagnostic_error_classifies_stages(monkeypatch) -> None:
+    monkeypatch.setenv("LIVEKIT_URL", "wss://test.livekit.cloud")
+    monkeypatch.setenv("LIVEKIT_API_KEY", "APITestKey123")
+    monkeypatch.setenv("LIVEKIT_API_SECRET", "SuperSecretLiveKitSigningKeyAtLeast32Chars!")
+    get_settings.cache_clear()
+
+    call_id = uuid.uuid4()
+    worker = CallCaptionWorker(call_id, f"bt-{call_id}")
+    token = worker._mint_worker_token()
+    claims = pyjwt.decode(token, options={"verify_signature": False})
+    assert claims["sub"] == f"bt-caption-worker-{call_id}"
+    assert claims["video"]["hidden"] is False
+    assert claims["video"]["canPublish"] is True
+    assert claims["video"]["canSubscribe"] is True
+
+    async def _always_timeout(url: str, **kwargs):
+        raise TimeoutError("timed out during opening handshake")
+
+    async def _fake_diagnose(ws_url: str, exc: Exception, elapsed_s: float) -> str:
+        return f"[WebSocket] upgrade failed ({type(exc).__name__})"
+
+    monkeypatch.setattr(caption_providers.websockets, "connect", _always_timeout)
+    monkeypatch.setattr(caption_providers, "_diagnose_ws_connect_failure", _fake_diagnose)
+
+    async def _run_diag():
+        session = SarvamStreamingASRSession(
+            api_key="test-key",
+            ws_url="wss://api.sarvam.ai/speech-to-text-realtime/ws",
+            connect_max_attempts=1,
+            retry_backoff_base=0.0,
+        )
+        with pytest.raises(TimeoutError) as exc_info:
+            await session.connect("ta", lambda _e: asyncio.sleep(0), lambda _m: asyncio.sleep(0))  # type: ignore[arg-type]
+        assert "[WebSocket]" in str(exc_info.value)
+
+    asyncio.run(_run_diag())
+    get_settings.cache_clear()

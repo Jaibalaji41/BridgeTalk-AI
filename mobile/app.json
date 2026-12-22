@@ -4,9 +4,15 @@
     "slug": "bridgetalk-ai",
     "version": "0.1.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "scheme": "bridgetalk",
     "userInterfaceStyle": "dark",
     "newArchEnabled": false,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#090E1A"
+    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "ai.bridgetalk.mobile",
@@ -19,6 +25,7 @@
     "android": {
       "package": "ai.bridgetalk.mobile",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#090E1A"
       },
       "permissions": [
@@ -58,7 +65,16 @@
       "@config-plugins/react-native-webrtc",
       "./plugins/withCleartextTraffic",
       "expo-asset",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#090E1A"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
