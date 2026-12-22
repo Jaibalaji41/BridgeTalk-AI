@@ -67,6 +67,7 @@ class CallCaptionWorker:
         self._asr_sessions: dict[uuid.UUID, StreamingASRSession] = {}
         self._participant_languages: dict[uuid.UUID, str] = {}
         self._tts_sources: dict[uuid.UUID, rtc.AudioSource] = {}
+        self._sync_lock = asyncio.Lock()
         self._stopped = False
 
     def start(self) -> None:
@@ -102,14 +103,15 @@ class CallCaptionWorker:
         if self._task and not self._task.done():
             self._task.cancel()
 
-    async def sync_participant_preferences(self) -> None:
-        """Apply consent or spoken language changes mid-call without dropping LiveKit."""
+    def _load_participant_preferences_sync(
+        self,
+    ) -> tuple[bool, list[tuple[uuid.UUID, bool, str]]]:
+        """Load active call and participant caption/audio settings synchronously."""
         db = self._session_factory()
         try:
             call = db.get(CallSession, self.call_id)
             if call is None or call.status != "active":
-                await self.stop()
-                return
+                return False, []
             caller_state, callee_state = caption_pipeline.get_or_init_participant_states(
                 db, call
             )
@@ -120,27 +122,61 @@ class CallCaptionWorker:
                 for s in states
             )
             if not any_active:
-                await self.stop()
-                return
-
-            for st in states:
-                uid = st.user_id
-                if not st.speech_processing_consent:
-                    await self._stop_speaker_stream(uid)
-                    continue
-
-                prev_lang = self._participant_languages.get(uid)
-                if uid in self._participant_tasks and prev_lang != st.spoken_language_code:
-                    await self._stop_speaker_stream(uid)
-                    track = self._participant_tracks.get(uid)
-                    if track is not None:
-                        await self._start_speaker_stream(uid, track, st.spoken_language_code)
-                elif uid not in self._participant_tasks:
-                    track = self._participant_tracks.get(uid)
-                    if track is not None:
-                        await self._start_speaker_stream(uid, track, st.spoken_language_code)
+                return False, []
+            return True, [
+                (
+                    st.user_id,
+                    bool(st.speech_processing_consent),
+                    st.spoken_language_code,
+                )
+                for st in states
+            ]
         finally:
             db.close()
+
+    def _load_call_participant_ids_sync(
+        self,
+    ) -> tuple[uuid.UUID, uuid.UUID] | None:
+        """Load caller and callee IDs synchronously without touching the event loop."""
+        db = self._session_factory()
+        try:
+            call = db.get(CallSession, self.call_id)
+            if call is None:
+                return None
+            return (call.caller_id, call.callee_id)
+        finally:
+            db.close()
+
+    async def sync_participant_preferences(self) -> None:
+        """Apply consent or spoken language changes mid-call without dropping LiveKit."""
+        should_stop = False
+        async with self._sync_lock:
+            if self._stopped:
+                return
+            is_active, state_rows = await asyncio.to_thread(
+                self._load_participant_preferences_sync
+            )
+            if not is_active:
+                should_stop = True
+            else:
+                for uid, speech_consent, spoken_lang in state_rows:
+                    if not speech_consent:
+                        await self._stop_speaker_stream(uid)
+                        continue
+
+                    prev_lang = self._participant_languages.get(uid)
+                    if uid in self._participant_tasks and prev_lang != spoken_lang:
+                        await self._stop_speaker_stream(uid)
+                        track = self._participant_tracks.get(uid)
+                        if track is not None:
+                            await self._start_speaker_stream(uid, track, spoken_lang)
+                    elif uid not in self._participant_tasks:
+                        track = self._participant_tracks.get(uid)
+                        if track is not None:
+                            await self._start_speaker_stream(uid, track, spoken_lang)
+
+        if should_stop:
+            await self.stop()
 
     def _mint_worker_token(self) -> str:
         settings = get_settings()
@@ -164,14 +200,9 @@ class CallCaptionWorker:
         )
 
     async def _ensure_translated_audio_tracks(self, room: rtc.Room) -> None:
-        db = self._session_factory()
-        try:
-            call = db.get(CallSession, self.call_id)
-            if call is None:
-                return
-            participant_ids = (call.caller_id, call.callee_id)
-        finally:
-            db.close()
+        participant_ids = await asyncio.to_thread(self._load_call_participant_ids_sync)
+        if participant_ids is None:
+            return
 
         for recipient_id in participant_ids:
             if recipient_id in self._tts_sources:
@@ -323,6 +354,8 @@ class CallCaptionWorker:
     async def _start_speaker_stream(
         self, speaker_id: uuid.UUID, track: rtc.Track, language_code: str
     ) -> None:
+        if self._stopped:
+            return
         await self._stop_speaker_stream(speaker_id)
         try:
             asr = create_asr_session()
@@ -345,6 +378,10 @@ class CallCaptionWorker:
             await asr.connect(language_code, _on_transcript, _on_error)
         except Exception as exc:
             await self._emit_call_error(f"Failed starting ASR session: {exc}")
+            return
+
+        if self._stopped:
+            await asr.close()
             return
 
         self._asr_sessions[speaker_id] = asr
@@ -386,19 +423,16 @@ class CallCaptionWorker:
             await asr.close()
 
     async def _emit_call_error(self, message: str) -> None:
-        db = self._session_factory()
-        try:
-            call = db.get(CallSession, self.call_id)
-            if call is None:
-                return
-            await signaling_manager.notify_call_participants(
-                call.caller_id,
-                call.callee_id,
-                "caption.error",
-                {"call_id": str(self.call_id), "message": message},
-            )
-        finally:
-            db.close()
+        participants = await asyncio.to_thread(self._load_call_participant_ids_sync)
+        if participants is None:
+            return
+        caller_id, callee_id = participants
+        await signaling_manager.notify_call_participants(
+            caller_id,
+            callee_id,
+            "caption.error",
+            {"call_id": str(self.call_id), "message": message},
+        )
 
 
 class LiveKitCaptionWorkerManager:

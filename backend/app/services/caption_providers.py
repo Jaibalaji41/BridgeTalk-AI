@@ -145,10 +145,19 @@ class SarvamStreamingASRSession(StreamingASRSession):
 
     provider_id = "sarvam:saaras:v4"
 
-    def __init__(self, api_key: str, ws_url: str, model: str = "saaras:v4") -> None:
+    def __init__(
+        self,
+        api_key: str,
+        ws_url: str,
+        model: str = "saaras:v4",
+        connect_max_attempts: int = 3,
+        retry_backoff_base: float = 0.5,
+    ) -> None:
         self._api_key = api_key
         self._ws_url = ws_url
         self._model = model
+        self._connect_max_attempts = max(1, connect_max_attempts)
+        self._retry_backoff_base = max(0.0, retry_backoff_base)
         self._ws = None
         self._recv_task: asyncio.Task | None = None
         self._closed = False
@@ -157,7 +166,11 @@ class SarvamStreamingASRSession(StreamingASRSession):
         self._on_error: ErrorCallback | None = None
         self._turn_index = 1
         self._seq = 0
-        self._current_utterance_id = str(uuid.uuid4())
+        self._session_uid = uuid.uuid4().hex[:8]
+        self._socket_generation = 0
+        self._current_utterance_id = f"sarvam-{self._session_uid}-t1"
+        self._connect_lock = asyncio.Lock()
+        self._reconnect_lock = asyncio.Lock()
 
     async def connect(
         self,
@@ -169,7 +182,27 @@ class SarvamStreamingASRSession(StreamingASRSession):
         self._on_transcript = on_transcript
         self._on_error = on_error
         self._closed = False
-        await self._open_socket()
+        async with self._connect_lock:
+            await self._connect_with_retry()
+
+    async def _connect_with_retry(self) -> None:
+        last_exc: Exception | None = None
+        for attempt in range(1, self._connect_max_attempts + 1):
+            if self._closed:
+                return
+            try:
+                await self._open_socket()
+                return
+            except ProviderConfigurationError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if self._closed or attempt >= self._connect_max_attempts:
+                    raise
+                delay = min(4.0, self._retry_backoff_base * (2 ** (attempt - 1)))
+                await asyncio.sleep(delay)
+        if last_exc is not None:
+            raise last_exc
 
     async def _open_socket(self) -> None:
         locale = BCP47_LOCALE_MAP.get(self._language_code)
@@ -178,59 +211,113 @@ class SarvamStreamingASRSession(StreamingASRSession):
                 f"Language '{self._language_code}' is not supported by Sarvam ASR."
             )
 
+        await self._close_active_socket()
         params = urlencode(
             {
                 "model": self._model,
                 "language_code": locale,
+                "encoding": "linear16",
                 "sample_rate": "16000",
-                "input_audio_codec": "pcm_s16le",
-                "vad_signals": "true",
             }
         )
         url = f"{self._ws_url}?{params}"
         headers = {"Api-Subscription-Key": self._api_key}
-        timeout = get_settings().PROVIDER_TIMEOUT_SECONDS
-        self._ws = await websockets.connect(
+        timeout = max(15.0, float(get_settings().PROVIDER_TIMEOUT_SECONDS))
+        ws = await websockets.connect(
             url, additional_headers=headers, open_timeout=timeout
         )
-        self._recv_task = asyncio.create_task(self._listen_loop())
+        if self._closed:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+            return
+        self._ws = ws
+        self._socket_generation += 1
+        generation = self._socket_generation
+        self._recv_task = asyncio.create_task(self._listen_loop(ws, generation))
 
-    async def _listen_loop(self) -> None:
-        assert self._ws is not None
+    async def _close_active_socket(self) -> None:
+        old_task = self._recv_task
+        self._recv_task = None
+        if old_task is not None and not old_task.done() and old_task is not asyncio.current_task():
+            old_task.cancel()
+        old_ws = self._ws
+        self._ws = None
+        if old_ws is not None:
+            try:
+                await old_ws.close()
+            except Exception:
+                pass
+
+    async def _listen_loop(self, ws, socket_generation: int) -> None:
         try:
-            async for raw_msg in self._ws:
-                if self._closed:
+            async for raw_msg in ws:
+                if self._closed or self._ws is not ws:
                     break
                 try:
                     payload = json.loads(raw_msg)
                 except json.JSONDecodeError:
                     continue
 
-                msg_type = payload.get("type", "")
-                if msg_type == "error":
-                    err_msg = payload.get("data", {}).get("message") or str(payload)
+                event_name = (payload.get("event") or payload.get("type") or "").strip()
+                data_obj = (
+                    payload.get("data")
+                    if isinstance(payload.get("data"), dict)
+                    else payload
+                )
+
+                if event_name == "error" or payload.get("is_fatal"):
+                    err_msg = (
+                        payload.get("message")
+                        or payload.get("detail")
+                        or data_obj.get("message")
+                        or str(payload)
+                    )
                     if self._on_error:
                         await self._on_error(f"Sarvam ASR error: {err_msg}")
+                    if payload.get("is_fatal"):
+                        break
                     continue
 
-                data_obj = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-                transcript = (data_obj.get("transcript") or "").strip()
+                if event_name in {
+                    "session.begin",
+                    "session.end",
+                    "vad.speech_start",
+                    "vad.speech_end",
+                }:
+                    continue
+
+                transcript = (
+                    payload.get("text") or data_obj.get("transcript") or ""
+                ).strip()
                 if not transcript:
                     continue
 
-                is_final = bool(
-                    data_obj.get("is_final")
-                    or msg_type in {"transcript.final", "final", "data"}
-                    and data_obj.get("is_final", msg_type != "transcript.partial")
-                )
-                if msg_type == "transcript.partial":
+                if event_name == "transcript.partial":
                     is_final = False
+                elif event_name == "transcript.final":
+                    is_final = True
+                else:
+                    is_final = bool(
+                        data_obj.get("is_final")
+                        or (
+                            event_name in {"final", "data"}
+                            and data_obj.get("is_final", True)
+                        )
+                    )
 
                 self._seq += 1
-                utterance_id = (
-                    data_obj.get("request_id")
-                    or self._current_utterance_id
-                )
+                utterance_idx = payload.get("utterance_idx")
+                if utterance_idx is not None:
+                    utterance_id = (
+                        f"sarvam-{self._session_uid}-g{socket_generation}-u{utterance_idx}"
+                    )
+                else:
+                    utterance_id = (
+                        data_obj.get("request_id")
+                        or self._current_utterance_id
+                    )
 
                 if self._on_transcript:
                     await self._on_transcript(
@@ -245,69 +332,71 @@ class SarvamStreamingASRSession(StreamingASRSession):
                         )
                     )
 
-                if is_final:
+                if is_final and utterance_idx is None:
                     self._turn_index += 1
-                    self._current_utterance_id = f"sarvam-turn-{self._turn_index}-{uuid.uuid4().hex[:8]}"
+                    self._current_utterance_id = (
+                        f"sarvam-{self._session_uid}-t{self._turn_index}"
+                    )
         except asyncio.CancelledError:
             return
         except Exception as exc:
-            if not self._closed:
+            if not self._closed and self._ws is ws:
                 if self._on_error:
                     await self._on_error(
                         f"Sarvam ASR stream disconnected ({exc}). Attempting reconnect..."
                     )
-                await self._attempt_reconnect()
+                await self._attempt_reconnect(ws)
 
-    async def _attempt_reconnect(self, max_attempts: int = 3) -> None:
-        for attempt in range(1, max_attempts + 1):
-            if self._closed:
+    async def _attempt_reconnect(self, failed_ws) -> None:
+        async with self._reconnect_lock:
+            if self._closed or self._ws is not failed_ws:
                 return
-            await asyncio.sleep(min(4.0, 0.5 * (2 ** (attempt - 1))))
-            if self._closed:
-                return
-            try:
-                await self._open_socket()
-                return
-            except Exception as exc:
-                if attempt == max_attempts and self._on_error and not self._closed:
-                    await self._on_error(
-                        f"Sarvam ASR reconnect failed after {max_attempts} attempts: {exc}"
-                    )
+            for attempt in range(1, self._connect_max_attempts + 1):
+                if self._closed:
+                    return
+                delay = min(4.0, self._retry_backoff_base * (2 ** (attempt - 1)))
+                await asyncio.sleep(delay)
+                if self._closed:
+                    return
+                try:
+                    await self._open_socket()
+                    return
+                except Exception as exc:
+                    if (
+                        attempt == self._connect_max_attempts
+                        and self._on_error
+                        and not self._closed
+                    ):
+                        await self._on_error(
+                            f"Sarvam ASR reconnect failed after {self._connect_max_attempts} attempts: {exc}"
+                        )
 
     async def send_audio_pcm16(self, pcm_bytes: bytes) -> None:
-        if self._closed or self._ws is None or not pcm_bytes:
+        ws = self._ws
+        if self._closed or ws is None or not pcm_bytes:
             return
         frame = {
-            "audio": {
-                "data": base64.b64encode(pcm_bytes).decode("ascii"),
-                "sample_rate": "16000",
-                "encoding": "pcm_s16le",
-            }
+            "event": "audio_input",
+            "audio": base64.b64encode(pcm_bytes).decode("ascii"),
         }
         try:
-            await self._ws.send(json.dumps(frame))
+            await ws.send(json.dumps(frame))
         except Exception as exc:
-            if not self._closed and self._on_error:
+            if not self._closed and self._ws is ws and self._on_error:
                 await self._on_error(f"Failed streaming audio to Sarvam ASR: {exc}")
 
     async def flush(self) -> None:
-        if self._closed or self._ws is None:
+        ws = self._ws
+        if self._closed or ws is None:
             return
         try:
-            await self._ws.send(json.dumps({"type": "flush"}))
+            await ws.send(json.dumps({"event": "flush"}))
         except Exception:
             pass
 
     async def close(self) -> None:
         self._closed = True
-        if self._recv_task and not self._recv_task.done():
-            self._recv_task.cancel()
-        if self._ws is not None:
-            try:
-                await self._ws.close()
-            except Exception:
-                pass
-            self._ws = None
+        await self._close_active_socket()
 
 
 class DeepgramStreamingASRSession(StreamingASRSession):
@@ -579,14 +668,14 @@ class GoogleTranslationProvider(TextTranslationProvider):
             raise TranslationExecutionError(f"Google Translate request failed: {exc}")
 
 
-# Distinct non-cloned studio voices so synthesized speech never imitates the caller
+# Distinct non-cloned studio voices verified against Sarvam bulbul:v4-flash
 SARVAM_STUDIO_VOICES: dict[str, dict[str, str]] = {
-    "en": {"neutral": "simran_en_customer", "female": "simran_en_customer", "male": "shubh"},
-    "hi": {"neutral": "kavya_hi_conversational", "female": "kavya_hi_conversational", "male": "shubh"},
-    "ta": {"neutral": "anbu_ta_conversational", "female": "meera", "male": "anbu_ta_conversational"},
-    "te": {"neutral": "meera", "female": "meera", "male": "shubh"},
-    "ml": {"neutral": "meera", "female": "meera", "male": "shubh"},
-    "kn": {"neutral": "meera", "female": "meera", "male": "shubh"},
+    "en": {"neutral": "simran_en_customer", "female": "simran_en_customer", "male": "shubh_en_narration"},
+    "hi": {"neutral": "kavya_hi_conversational", "female": "kavya_hi_conversational", "male": "shubh_hi_customer"},
+    "ta": {"neutral": "nila_ta_customer", "female": "nila_ta_customer", "male": "arun_ta_customer"},
+    "te": {"neutral": "kavitha_te_conversation", "female": "kavitha_te_conversation", "male": "tarun_te_narration"},
+    "ml": {"neutral": "anagha_ml_companion", "female": "anagha_ml_companion", "male": "sreejith_ml_customer"},
+    "kn": {"neutral": "chaitra_kn_conversation", "female": "chaitra_kn_conversation", "male": "chetan_kn_conversation"},
 }
 
 
